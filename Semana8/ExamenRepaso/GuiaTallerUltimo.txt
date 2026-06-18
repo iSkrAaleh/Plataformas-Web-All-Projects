@@ -1,0 +1,429 @@
+Aquí tienes la guía completa y estructurada paso a paso, redactada de forma directa para que cualquier persona pueda replicar el taller desde cero. Puedes copiar este texto y entregarlo como documentación o manual de tu proyecto.
+
+---
+
+# Guía de Ejecución: Taller 08 - ORM y Streamlit
+
+Esta guía detalla los pasos exactos para configurar el entorno, entender el código y ejecutar el proyecto de migración de datos de jugadores de fútbol utilizando SQLAlchemy (ORM) y Streamlit, probando tanto en SQLite como en MariaDB.
+
+### Requisitos Previos
+
+Antes de empezar, abre tu terminal y verifica que tienes instaladas las herramientas base:
+
+1. Verificar Python: Ejecuta `python3 --version`. (Debe mostrar Python 3.8 o superior).
+2. Verificar Git: Ejecuta `git --version`.
+
+---
+
+### Paso 1: Preparación del Entorno y Carpetas
+
+1. Navega a la carpeta de tu proyecto en la terminal.
+```bash
+cd ruta/hacia/tu/taller08
+
+```
+
+
+2. Crea un entorno virtual para aislar las instalaciones de este proyecto y no afectar tu sistema:
+```bash
+python3 -m venv venv
+
+```
+
+
+3. Activa el entorno virtual. Este paso es obligatorio cada vez que abras una nueva terminal para trabajar en el proyecto:
+```bash
+source venv/bin/activate
+
+```
+
+
+*(Sabrás que está activo porque aparecerá `(venv)` al inicio de la línea en tu terminal).*
+4. Crea el archivo `.gitignore` para evitar subir basura al repositorio:
+```bash
+nano .gitignore
+
+```
+
+
+Pega esto, guarda y sal:
+```text
+venv/
+__pycache__/
+*.pyc
+paises.db
+
+```
+
+
+
+---
+
+### Paso 2: Instalación de Dependencias
+
+Con el entorno activado, instala las librerías que el código necesita para funcionar:
+
+```bash
+pip install sqlalchemy streamlit pandas pymysql cryptography
+
+```
+
+* **sqlalchemy:** Es el ORM que traducirá nuestro código Python a comandos de base de datos.
+* **streamlit:** El framework para crear la interfaz web visual (el frontend).
+* **pandas:** Librería para leer y manipular el archivo CSV original.
+* **pymysql y cryptography:** Conectores necesarios para que Python pueda comunicarse con MariaDB.
+
+---
+
+### Paso 3: Estructura del Origen de Datos
+
+Asegúrate de que dentro de tu proyecto exista una carpeta llamada `data` y que adentro esté el archivo `jugadores_futbol.csv`. El código está diseñado para buscar el archivo exactamente en esa ruta.
+
+---
+
+### Paso 4: Archivo de Configuración (`config.py`)
+
+Crea el archivo `config.py`. Este archivo centraliza la conexión a la base de datos. Su propósito es permitirnos cambiar de SQLite a MariaDB modificando una sola línea de texto, sin tocar el resto del código.
+
+```python
+# config.py
+
+# Opcion 1: SQLite (Base de datos local en archivo)
+DATABASE_URL = "sqlite:///paises.db"
+
+# Opcion 2: MariaDB (Base de datos en servidor)
+# DATABASE_URL = "mysql+pymysql://taller_user:taller123@localhost:3306/paises"
+
+```
+
+---
+
+### Paso 5: Modelado de Entidades (`models.py`)
+
+Crea el archivo `models.py`. Aquí usamos SQLAlchemy para definir las tablas de la base de datos como clases de Python. Esto es el núcleo del ORM.
+
+```python
+# models.py
+from sqlalchemy import Column, Integer, String, ForeignKey
+from sqlalchemy.orm import declarative_base, relationship
+
+Base = declarative_base()
+
+class Continente(Base):
+    __tablename__ = 'continentes'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    nombre = Column(String(100), unique=True, nullable=False)
+    # Relacion hacia los paises que pertenecen a este continente
+    paises = relationship("Pais", back_populates="continente")
+
+class Pais(Base):
+    __tablename__ = 'paises'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    nombre = Column(String(100), unique=True, nullable=False)
+    # Clave foranea que vincula el pais con un continente
+    continente_id = Column(Integer, ForeignKey('continentes.id'), nullable=False)
+    
+    continente = relationship("Continente", back_populates="paises")
+    jugadores_nacimiento = relationship("Jugador", foreign_keys="[Jugador.pais_nacimiento_id]", back_populates="pais_nacimiento")
+    jugadores_juega = relationship("Jugador", foreign_keys="[Jugador.pais_juega_id]", back_populates="pais_juega")
+
+class Jugador(Base):
+    __tablename__ = 'jugadores'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    nombre = Column(String(150), nullable=False)
+    posicion = Column(String(50), nullable=False)
+    edad = Column(Integer, nullable=False)
+    numero_partidos_seleccion = Column(Integer, default=0)
+    goles_seleccion = Column(Integer, default=0)
+    
+    # Un jugador se relaciona con dos paises distintos (nacimiento y actual)
+    pais_nacimiento_id = Column(Integer, ForeignKey('paises.id'), nullable=False)
+    pais_juega_id = Column(Integer, ForeignKey('paises.id'), nullable=False)
+    
+    pais_nacimiento = relationship("Pais", foreign_keys=[pais_nacimiento_id], back_populates="jugadores_nacimiento")
+    pais_juega = relationship("Pais", foreign_keys=[pais_juega_id], back_populates="jugadores_juega")
+
+```
+
+**¿Qué hace?** Transforma la lógica orientada a objetos en tablas relacionales. Define que un `Continente` tiene muchos `Paises`, y que un `Jugador` depende de dos registros en la tabla `Paises` (uno por nacimiento y otro por club).
+
+---
+
+### Paso 6: Script de Migración (`migrar.py`)
+
+Crea el archivo `migrar.py`. Como el CSV original no trae la columna "continente", el script incluye una función para inferirlo lógicamente. Luego, lee línea por línea y guarda los objetos en la base de datos asegurándose de no crear duplicados.
+
+```python
+# migrar.py
+import pandas as pd
+import os
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from models import Base, Continente, Pais, Jugador
+from config import DATABASE_URL
+
+# Logica de negocio para solucionar la falta de datos en el CSV
+def inferir_continente(pais):
+    europa = ['España', 'Francia', 'Alemania', 'Italia', 'Inglaterra', 'Portugal', 'Países Bajos', 'Bélgica', 'Croacia', 'Suiza', 'Polonia']
+    america = ['Argentina', 'Brasil', 'Uruguay', 'Colombia', 'Ecuador', 'Perú', 'Chile', 'Paraguay', 'Bolivia', 'Venezuela', 'México', 'Estados Unidos', 'Canadá']
+    asia = ['Japón', 'Corea del Sur', 'Arabia Saudita', 'Catar', 'Irán']
+    africa = ['Marruecos', 'Senegal', 'Egipto', 'Camerún', 'Ghana', 'Nigeria']
+    
+    if pais in europa: return 'Europa'
+    if pais in america: return 'America'
+    if pais in asia: return 'Asia'
+    if pais in africa: return 'Africa'
+    return 'Otro / Desconocido'
+
+def main():
+    ruta_csv = os.path.join('data', 'jugadores_futbol.csv')
+    if not os.path.exists(ruta_csv):
+        print(f"Error: No se encuentra el archivo en {ruta_csv}")
+        return
+
+    print("Leyendo datos...")
+    df = pd.read_csv(ruta_csv, sep=',')
+    df.columns = df.columns.str.strip()
+
+    print("Conectando a la base de datos...")
+    # El motor traduce las clases a SQL y crea las tablas si no existen
+    engine = create_engine(DATABASE_URL)
+    Base.metadata.create_all(engine)
+
+    Session = sessionmaker(bind=engine)
+    session = Session()
+
+    print("Procesando registros...")
+    try:
+        for idx, row in df.iterrows():
+            nom_pais_nac = str(row['pais_nacimiento']).strip()
+            nom_pais_juega = str(row['pais_donde_juega']).strip()
+            
+            nom_cont_nac = inferir_continente(nom_pais_nac)
+            nom_cont_juega = inferir_continente(nom_pais_juega)
+            
+            # 1. Comprueba si el continente existe, si no, lo crea
+            cont_nac = session.query(Continente).filter_by(nombre=nom_cont_nac).first()
+            if not cont_nac:
+                cont_nac = Continente(nombre=nom_cont_nac)
+                session.add(cont_nac)
+                session.flush() # Guarda temporalmente para obtener el ID
+
+            # 2. Comprueba si el pais existe, si no, lo crea vinculado al continente
+            pais_nac = session.query(Pais).filter_by(nombre=nom_pais_nac).first()
+            if not pais_nac:
+                pais_nac = Pais(nombre=nom_pais_nac, continente=cont_nac)
+                session.add(pais_nac)
+                session.flush()
+
+            cont_juega = session.query(Continente).filter_by(nombre=nom_cont_juega).first()
+            if not cont_juega:
+                cont_juega = Continente(nombre=nom_cont_juega)
+                session.add(cont_juega)
+                session.flush()
+
+            pais_juega = session.query(Pais).filter_by(nombre=nom_pais_juega).first()
+            if not pais_juega:
+                pais_juega = Pais(nombre=nom_pais_juega, continente=cont_juega)
+                session.add(pais_juega)
+                session.flush()
+
+            # 3. Crea el jugador vinculando los objetos Pais enteros
+            jugador = Jugador(
+                nombre=str(row['nombre_jugador']).strip(),
+                posicion=str(row['posicion']).strip(),
+                edad=int(row['edad']),
+                numero_partidos_seleccion=int(row['numero_partidos_seleccion']),
+                goles_seleccion=int(row['goles_seleccion']),
+                pais_nacimiento=pais_nac,
+                pais_juega=pais_juega
+            )
+            session.add(jugador)
+
+        # Confirmar todos los cambios en la base de datos
+        session.commit()
+        print("Migracion completada.")
+    except Exception as e:
+        session.rollback() # Revierte si hay error
+        print(f"Error en la migracion: {e}")
+    finally:
+        session.close()
+
+if __name__ == "__main__":
+    main()
+
+```
+
+---
+
+### Paso 7: Frontend con Streamlit (`app.py`)
+
+Crea el archivo `app.py`. Este script lee los datos de la base ya poblada y usa el ORM para realizar operaciones matemáticas (`COUNT` y `SUM`) para los reportes agregados.
+
+```python
+# app.py
+import streamlit as st
+import pandas as pd
+from sqlalchemy import create_engine, func
+from sqlalchemy.orm import sessionmaker
+from models import Base, Continente, Pais, Jugador
+from config import DATABASE_URL
+
+st.set_page_config(page_title="Dashboard ORM", layout="wide")
+st.title("Dashboard de Analitica de Jugadores (ORM)")
+st.write(f"Motor activo: {DATABASE_URL.split('://')[0]}")
+
+@st.cache_resource
+def obtener_sesion():
+    engine = create_engine(DATABASE_URL)
+    Session = sessionmaker(bind=engine)
+    return Session()
+
+try:
+    session = obtener_sesion()
+
+    # TABLA 1: Listado crudo usando relaciones
+    st.subheader("1. Listado de Jugadores")
+    jugadores = session.query(Jugador).all()
+    
+    if jugadores:
+        registros_jugadores = [{
+            "nombre_jugador": j.nombre,
+            "pais_nacimiento": j.pais_nacimiento.nombre,
+            "pais_donde_juega": j.pais_juega.nombre,
+            "posicion": j.posicion,
+            "edad": j.edad,
+            "numero_partidos_seleccion": j.numero_partidos_seleccion,
+            "goles_seleccion": j.goles_seleccion,
+            "continente": j.pais_nacimiento.continente.nombre
+        } for j in jugadores]
+        st.dataframe(pd.DataFrame(registros_jugadores), use_container_width=True)
+    else:
+        st.warning("Base de datos vacia. Ejecuta migrar.py.")
+
+    col1, col2 = st.columns(2)
+
+    # TABLA 2: Agrupacion (GROUP BY) por continente
+    with col1:
+        st.subheader("2. Resumen por Continente")
+        query_continente = session.query(
+            Continente.nombre.label("continente"),
+            func.count(Jugador.id).label("numero de jugadores"),
+            func.sum(Jugador.goles_seleccion).label("numero goles")
+        ).join(Pais, Continente.id == Pais.continente_id)\
+         .join(Jugador, Pais.id == Jugador.pais_nacimiento_id)\
+         .group_by(Continente.nombre).all()
+         
+        if query_continente:
+            st.dataframe(pd.DataFrame(query_continente), use_container_width=True)
+
+    # TABLA 3: Agrupacion (GROUP BY) por pais
+    with col2:
+        st.subheader("3. Resumen por Pais")
+        query_pais = session.query(
+            Pais.nombre.label("paise"),
+            func.count(Jugador.id).label("numero de jugadores"),
+            func.sum(Jugador.goles_seleccion).label("numero de goles")
+        ).join(Jugador, Pais.id == Jugador.pais_nacimiento_id)\
+         .group_by(Pais.nombre).all()
+         
+        if query_pais:
+            st.dataframe(pd.DataFrame(query_pais), use_container_width=True)
+
+except Exception as e:
+    st.error(f"Error: {e}")
+
+```
+
+---
+
+### Paso 8: Ejecución Fase 1 (Prueba con SQLite)
+
+Con `config.py` apuntando a `sqlite:///paises.db`, ejecuta en terminal:
+
+1. `python migrar.py` (Creará el archivo `paises.db`).
+2. `streamlit run app.py` (Abrirá el navegador para visualizar).
+
+---
+
+### Paso 9: Ejecución Fase 2 (Prueba con MariaDB)
+
+Para pasar a un motor relacional en servidor (Linux), se debe preparar el gestor primero:
+
+**1. Entrar como superusuario a MariaDB:**
+
+```bash
+sudo mariadb
+
+```
+
+**2. Crear la base de datos y un usuario seguro (para evitar errores de socket root):**
+Ejecuta esto dentro de la consola `MariaDB [(none)]>`:
+
+```sql
+CREATE DATABASE paises;
+CREATE USER 'taller_user'@'localhost' IDENTIFIED BY 'taller123';
+GRANT ALL PRIVILEGES ON paises.* TO 'taller_user'@'localhost';
+FLUSH PRIVILEGES;
+EXIT;
+
+```
+
+**3. Modificar configuración:**
+Abre `config.py`, comenta la línea de SQLite (`# DATABASE_URL = ...`) y descomenta la de MariaDB asegurando que tenga los datos que acabas de crear:
+
+```python
+DATABASE_URL = "mysql+pymysql://taller_user:taller123@localhost:3306/paises"
+
+```
+
+**4. Migrar y Ejecutar:**
+En la terminal normal, vuelve a ejecutar:
+
+```bash
+python migrar.py
+streamlit run app.py
+
+```
+
+El ORM detectará el cambio de motor y creará las tablas automáticamente en MariaDB.
+
+---
+
+### Paso 10: Guardar cambios en Git
+
+Para entregar el código al repositorio remoto, se ejecuta:
+
+```bash
+git add .
+git commit -m "Taller 08 terminado con SQLite y MariaDB"
+git push
+
+```
+
+
+
+Ver streamlit__
+¿Cómo abrir el apartado gráfico (Dashboard) en el navegador?
+El framework Streamlit es el encargado de levantar un servidor local en tu computadora para mostrar la interfaz gráfica web.
+
+Cada vez que necesites ver tus tablas (ya sea probando con SQLite o con MariaDB), debes ejecutar este comando en tu terminal (asegurándote de tener el entorno virtual activo):
+
+Bash
+streamlit run app.py
+Al ejecutarlo, la terminal se quedará "bloqueada" ejecutando el servidor y te mostrará un mensaje similar a este:
+
+Plaintext
+  You can now view your Streamlit app in your browser.
+
+  Local URL: http://localhost:8501
+  Network URL: http://192.168.x.x:8501
+¿Qué hacer aquí?
+
+Normalmente, Streamlit abrirá automáticamente una nueva pestaña en tu navegador predeterminado mostrando el dashboard.
+
+Si no se abre automáticamente: Haz Ctrl + Clic sobre el enlace que dice http://localhost:8501 en tu terminal, o simplemente cópialo y pégalo en la barra de direcciones de tu navegador.
+
+Para detener el servidor gráfico: Cuando termines de ver tus tablas y necesites volver a usar la terminal para escribir otros comandos, ve a la terminal y presiona la combinación de teclas Ctrl + C. Esto apagará Streamlit y te devolverá el control de la consola.
+
+(Con ese bloque extra, cualquiera que lea tu manual sabrá exactamente cómo acceder al localhost, qué significa el puerto 8501 y cómo apagar el servidor web para seguir trabajando).

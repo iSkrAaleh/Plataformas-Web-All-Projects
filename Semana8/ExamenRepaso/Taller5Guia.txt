@@ -1,0 +1,319 @@
+Paso 1: Crear el proyecto y el entorno virtual
+Abre tu terminal. Vamos a crear la carpeta del taller, entrar en ella y aislar el entorno para instalar lo que necesitas.
+
+Crea la carpeta y entra:
+
+Bash
+mkdir taller05-team
+cd taller05-team
+Crea el entorno virtual:
+
+Bash
+python3 -m venv venv
+Activa el entorno virtual (haz esto siempre que abras una nueva terminal):
+
+Bash
+source venv/bin/activate
+Paso 2: Instalar las dependencias de Python
+Con el entorno activo, instala las librerias que vas a usar para leer el HTML, el CSV, el PDF y para enviar los datos a CouchDB.
+
+Bash
+pip install pandas lxml pdfplumber requests
+Paso 3: Crear la estructura de carpetas
+El taller te pide que tengas una carpeta de datos y los scripts separados. Crea las carpetas necesarias con este comando:
+
+Bash
+mkdir data
+mkdir formato-json
+Guarda tus archivos originales (fuente_html_europa.html, fuente_csv_sudamerica.csv, fuente_pdf_norteamerica_asia.pdf) adentro de la carpeta data.
+
+Paso 4: El script ETL (run.py)
+Este es el script principal que lee las 3 fuentes de datos, las transforma a diccionario y las guarda en el formato exacto que pide CouchDB.
+
+Crea el archivo run.py en la carpeta formato-json:
+
+Bash
+nano formato-json/run.py
+Pega todo tu código exacto:
+
+Python
+import pandas as pd
+import json
+import pdfplumber
+import os
+
+def transformar_a_couchdb():
+    lista_final = []
+    
+    # Rutas de archivos (ajustadas a tu estructura)
+    ruta_html = '../data/fuente_html_europa.html'
+    ruta_csv = '../data/fuente_csv_sudamerica.csv'
+    ruta_pdf = '../data/fuente_pdf_norteamerica_asia.pdf'
+
+    # 1. Procesar Fuente HTML (Europa)
+    try:
+        # Forzamos encoding utf-8 para capturar tildes y eñes
+        tablas_html = pd.read_html(ruta_html, encoding='utf-8')
+        df_europa = tablas_html[0]
+        lista_final.extend(df_europa.to_dict(orient='records'))
+        print("HTML procesado correctamente.")
+    except Exception as e:
+        print(f"Error procesando HTML: {e}")
+
+    # 2. Procesar Fuente CSV (Sudamérica)
+    try:
+        # Si 'utf-8' falla o se ve mal, puedes cambiar a 'latin-1'
+        try:
+            df_sudamerica = pd.read_csv(ruta_csv, encoding='utf-8')
+        except UnicodeDecodeError:
+            df_sudamerica = pd.read_csv(ruta_csv, encoding='latin-1')
+            
+        lista_final.extend(df_sudamerica.to_dict(orient='records'))
+        print("CSV procesado correctamente.")
+    except Exception as e:
+        print(f"Error procesando CSV: {e}")
+
+    # 3. Procesar Fuente PDF (Norteamérica y Asia)
+    try:
+        with pdfplumber.open(ruta_pdf) as pdf:
+            for pagina in pdf.pages:
+                tabla = pagina.extract_table()
+                if tabla:
+                    headers = tabla[0]
+                    for fila in tabla[1:]:
+                        registro = dict(zip(headers, fila))
+                        lista_final.append(registro)
+        print("PDF procesado correctamente.")
+    except Exception as e:
+        print(f"Error procesando PDF: {e}")
+
+    # 4. Formatear para CouchDB (_bulk_docs format)
+    couch_format = {
+        "docs": lista_final
+    }
+
+    # 5. Exportar a JSON con soporte total de caracteres
+    with open('../data/mundial_2026.json', 'w', encoding='utf-8') as f:
+        json.dump(couch_format, f, indent=5, ensure_ascii=False)
+    
+    print(f"\n--- Éxito ---")
+    print(f"Transformación completada. {len(lista_final)} registros procesados.")
+    print(f"Archivo generado: data/mundial_2026.json")
+
+if __name__ == "__main__":
+    transformar_a_couchdb()
+Guarda y sal del editor (Ctrl+O, Enter, Ctrl+X).
+
+Paso 5: El script de Inyección (couche_inyection.py)
+El taller prohibe usar CURL y te pide usar Python para cargar el JSON a la base de datos jugadores.
+
+Crea el archivo couche_inyection.py en la carpeta formato-json:
+
+Bash
+nano formato-json/couche_inyection.py
+Pega este código (ajustando 'admin' y 'tu_contraseña' por las claves de tu CouchDB local):
+
+Python
+import requests
+import json
+
+def cargar_a_couchdb():
+    usuario = "admin"
+    password = "tu_contraseña"
+    url_base = "http://127.0.0.1:5984"
+    bd_nombre = "jugadores"
+    
+    url_db = f"{url_base}/{bd_nombre}"
+    requests.put(url_db, auth=(usuario, password))
+    print(f"Base de datos '{bd_nombre}' verificada.")
+
+    with open('../data/mundial_2026.json', 'r', encoding='utf-8') as file:
+        datos_json = json.load(file)
+
+    url_bulk = f"{url_db}/_bulk_docs"
+    headers = {'Content-Type': 'application/json'}
+    
+    respuesta = requests.post(
+        url_bulk, 
+        auth=(usuario, password), 
+        headers=headers, 
+        data=json.dumps(datos_json)
+    )
+
+    if respuesta.status_code in [200, 201]:
+        print("Inyeccion exitosa a CouchDB")
+    else:
+        print(f"Error al inyectar: {respuesta.status_code} - {respuesta.text}")
+
+if __name__ == "__main__":
+    cargar_a_couchdb()
+Guarda y sal del editor.
+
+Paso 6: Ejecutar la fase Python (ETL)
+Con los archivos listos y el entorno activo, ejecuta en orden desde la raiz del proyecto:
+
+Generar el JSON:
+
+Bash
+cd formato-json
+python run.py
+Cargar a CouchDB:
+
+Bash
+python couche_inyection.py
+Vuelve a la carpeta raiz:
+
+Bash
+cd ..
+Paso 7: CouchDB y creación de Vistas
+Ahora que los datos están cargados, necesitas crear las vistas que consumirá el frontend.
+
+Abre tu navegador y ve a http://127.0.0.1:5984/_utils/
+
+Entra a la base de datos jugadores.
+
+Haz clic en el + junto a Design Documents y selecciona New View.
+
+Crea la Vista 1 (por_club):
+
+Design Document: _design/losjugadores
+
+Index name: por_club
+
+Map function:
+
+JavaScript
+function(doc) {
+  if (doc.club_actual) {
+    emit(doc.club_actual, doc);
+  }
+}
+Haz clic en Save.
+
+Crea la Vista 2 (por_goles):
+Haz clic en el + junto a _design/losjugadores > New View.
+
+Index name: por_goles
+
+Map function:
+
+JavaScript
+function(doc) {
+  if (doc.Goles !== undefined) {
+    emit(doc.Goles, doc);
+  }
+}
+Haz clic en Save.
+
+Crea la Vista 3 (por_partidos):
+Haz clic en el + junto a _design/losjugadores > New View.
+
+Index name: por_partidos
+
+Map function:
+
+JavaScript
+function(doc) {
+  if (doc.Partidos !== undefined) {
+    emit(doc.Partidos, doc);
+  }
+}
+Haz clic en Save.
+
+IMPORTANTE: Habilitar CORS para que Vite funcione
+
+En el menu izquierdo de CouchDB ve a Settings.
+
+Ve a CORS y actívalo.
+
+Selecciona All domains ( * ).
+
+Paso 8: Levantar Vite (El Frontend)
+Si ya tienes la carpeta frontend que te pasaron para el taller, entra ahí y levanta la aplicación.
+
+Bash
+cd frontend
+npm install
+npm run dev
+El terminal te dirá que el servidor está corriendo en http://localhost:5173/. Ábrelo en el navegador y comprueba que las tablas carguen los datos consultando a tus vistas de CouchDB. Toma capturas de pantalla de esto para tu archivo de evidencias.
+
+Paso 9: Archivo de Evidencias y Documentación
+Regresa a la raíz de tu proyecto y crea el archivo que pide el taller:
+
+Bash
+cd ..
+nano evidencias.md
+Pega tu documentación tal cual la tenías:
+
+Markdown
+# Documentacion del Proyecto: Integracion de Datos Mundial 2026
+
+Este proyecto realiza la extraccion, transformacion y carga (ETL) de datos de jugadores desde fuentes heterogeneas (HTML, CSV, PDF) hacia una base de datos CouchDB, con una interfaz visual desarrollada en Vite.
+
+## 1. Requisitos Previos
+* Python 3.12+
+* CouchDB instalado y en ejecucion.
+* Node.js y npm (para el frontend).
+
+## 2. Configuracion del Entorno (Replicabilidad)
+
+Para replicar este proyecto:
+
+```bash
+# Clonar y entrar al repo
+git clone <url-del-repositorio>
+cd taller05-team-6
+
+# Crear y activar entorno virtual
+python3 -m venv venv
+source venv/bin/activate
+
+# Instalar dependencias backend
+pip install pandas lxml pdfplumber requests
+
+# Instalar dependencias frontend
+cd frontend
+npm install
+3. Procesamiento de Datos (ETL)
+El script formato-json/run.py unifica las fuentes en un archivo mundial_2026.json compatible con CouchDB (_bulk_docs).
+Ejecucion:
+
+Bash
+cd formato-json
+python run.py
+4. Configuracion de CouchDB
+Carga masiva ejecutando:
+
+Bash
+python couche_inyection.py
+Vistas creadas en el Design Document losjugadores:
+
+por_club
+
+por_goles
+
+por_partidos
+
+5. Frontend (Vite)
+La aplicacion consume las vistas de CouchDB.
+
+Colores UTPL aplicados (Azul y Amarillo).
+Ejecucion:
+
+Bash
+cd frontend
+npm run dev
+(Aqui insertas las capturas de pantalla solicitadas de CouchDB y la web funcionando)
+
+Autor: Sebastian - Alex
+Institucion: Universidad Tecnica Particular de Loja (UTPL)
+Fecha: Mayo 2026
+
+
+Guarda y sal del editor. 
+
+Con todo esto armado, tu proyecto está perfectamente estructurado y replicable. Ya solo tendrías que hacer el `git add .`, `git commit` y `git push` para entregar.
+
+
+admin
+mi_clave

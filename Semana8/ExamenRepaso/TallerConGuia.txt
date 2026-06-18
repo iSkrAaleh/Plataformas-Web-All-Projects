@@ -1,0 +1,180 @@
+
+
+### 1. Comandos de Terminal (Preparación)
+
+```bash
+# 1. Entrar a la carpeta de tu examen
+cd [RUTA_DE_LA_CARPETA_DEL_EXAMEN]
+
+# 2. Crear y activar entorno virtual
+python3 -m venv venv
+source venv/bin/activate
+
+# 3. Instalar librerias base
+pip install sqlalchemy streamlit pandas pymysql
+
+```
+
+### 2. Plantilla de `config.py` (Conexión)
+
+```python
+# config.py
+
+# ACA PONES EL NOMBRE DEL ARCHIVO SQLITE QUE QUIERES CREAR
+# DATABASE_URL = "sqlite:///[NOMBRE_BASE_DATOS].db"
+
+# SI EL EXAMEN PIDE MARIADB/MYSQL, USAS ESTA LINEA Y CAMBIAS LOS DATOS:
+# DATABASE_URL = "mysql+pymysql://[USUARIO]:[CONTRASEÑA]@localhost:3306/[NOMBRE_BASE_DATOS]"
+
+# Ejemplo activo para el examen:
+DATABASE_URL = "sqlite:///examen.db"
+
+```
+
+### 3. Plantilla de `models.py` (Definir las Tablas)
+
+Esta es la estructura para dos tablas relacionadas (Uno a Muchos). Ejemplo: Una Categoría tiene muchos Productos.
+
+```python
+# models.py
+from sqlalchemy import Column, Integer, String, ForeignKey
+from sqlalchemy.orm import declarative_base, relationship
+
+Base = declarative_base()
+
+# --- TABLA PADRE (Ej: Categoria, Marca, Continente) ---
+class [CLASE_PADRE](Base):
+    __tablename__ = '[nombre_tabla_padre_en_plural]'
+    
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    nombre = Column(String(100), unique=True, nullable=False)
+    
+    # Relacion hacia la tabla hija
+    [nombre_hijos_plural] = relationship("[CLASE_HIJA]", back_populates="[nombre_padre_singular]")
+
+# --- TABLA HIJA (Ej: Producto, Vehiculo, Jugador) ---
+class [CLASE_HIJA](Base):
+    __tablename__ = '[nombre_tabla_hija_en_plural]'
+    
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    nombre = Column(String(150), nullable=False)
+    # ACA PONES OTROS CAMPOS QUE PIDA EL EXAMEN (edad, precio, etc.)
+    [campo_extra] = Column(Integer, default=0) 
+    
+    # Clave Foranea (Apunta al ID del padre)
+    [nombre_padre_singular]_id = Column(Integer, ForeignKey('[nombre_tabla_padre_en_plural].id'), nullable=False)
+    
+    # Relacion de vuelta al padre
+    [nombre_padre_singular] = relationship("[CLASE_PADRE]", back_populates="[nombre_hijos_plural]")
+
+```
+
+### 4. Plantilla de `migrar.py` (Leer CSV e Insertar ORM)
+
+```python
+# migrar.py
+import pandas as pd
+import os
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from models import Base, [CLASE_PADRE], [CLASE_HIJA]
+from config import DATABASE_URL
+
+def main():
+    # ACA PONES LA CARPETA Y EL NOMBRE DEL CSV DEL EXAMEN
+    ruta_csv = os.path.join('[NOMBRE_CARPETA]', '[NOMBRE_ARCHIVO].csv')
+
+    if not os.path.exists(ruta_csv):
+        print(f"Error: No hay archivo en {ruta_csv}")
+        return
+
+    # Si da error de lectura en el examen, cambia sep=',' por sep=';'
+    df = pd.read_csv(ruta_csv, sep=',')
+    df.columns = df.columns.str.strip()
+
+    engine = create_engine(DATABASE_URL)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    session = Session()
+
+    try:
+        for idx, row in df.iterrows():
+            # ACA LEES LAS COLUMNAS EXACTAS DEL CSV
+            val_padre = str(row['[NOMBRE_COLUMNA_PADRE_EN_CSV]']).strip()
+            val_hijo = str(row['[NOMBRE_COLUMNA_HIJO_EN_CSV]']).strip()
+            val_extra = int(row['[NOMBRE_COLUMNA_NUMERO_EN_CSV]'])
+            
+            # 1. Buscar o crear al Padre
+            obj_padre = session.query([CLASE_PADRE]).filter_by(nombre=val_padre).first()
+            if not obj_padre:
+                obj_padre = [CLASE_PADRE](nombre=val_padre)
+                session.add(obj_padre)
+                session.flush()
+
+            # 2. Crear al Hijo vinculando el objeto Padre
+            obj_hijo = [CLASE_HIJA](
+                nombre=val_hijo,
+                [campo_extra]=val_extra,
+                [nombre_padre_singular]=obj_padre
+            )
+            session.add(obj_hijo)
+
+        session.commit()
+        print("Migracion completada.")
+    except Exception as e:
+        session.rollback()
+        print(f"Error: {e}")
+    finally:
+        session.close()
+
+if __name__ == "__main__":
+    main()
+
+```
+
+### 5. Plantilla de `app.py` (Frontend Streamlit)
+
+```python
+# app.py
+import streamlit as st
+import pandas as pd
+from sqlalchemy import create_engine, func
+from sqlalchemy.orm import sessionmaker
+from models import Base, [CLASE_PADRE], [CLASE_HIJA]
+from config import DATABASE_URL
+
+st.set_page_config(layout="wide")
+st.title("Dashboard del Examen")
+
+engine = create_engine(DATABASE_URL)
+Session = sessionmaker(bind=engine)
+session = Session()
+
+# --- TABLA NORMAL (Select simple) ---
+st.subheader("Listado Completo")
+resultados = session.query([CLASE_HIJA]).all()
+    
+if resultados:
+    datos = []
+    for r in resultados:
+        datos.append({
+            "Nombre Hijo": r.nombre,
+            "Nombre Padre": r.[nombre_padre_singular].nombre,
+            "Valor Extra": r.[campo_extra]
+        })
+    st.dataframe(pd.DataFrame(datos), use_container_width=True)
+
+# --- TABLA AGRUPADA (Group By, Count, Sum) ---
+st.subheader("Resumen Agrupado")
+# ACA PONES LAS FUNCIONES MATEMATICAS QUE TE PIDAN
+query_agrupada = session.query(
+    [CLASE_PADRE].nombre.label("Padre"),
+    func.count([CLASE_HIJA].id).label("Total Hijos"),
+    func.sum([CLASE_HIJA].[campo_extra]).label("Suma Total")
+).join([CLASE_HIJA], [CLASE_PADRE].id == [CLASE_HIJA].[nombre_padre_singular]_id)\
+ .group_by([CLASE_PADRE].nombre).all()
+ 
+if query_agrupada:
+    st.dataframe(pd.DataFrame(query_agrupada), use_container_width=True)
+
+```
